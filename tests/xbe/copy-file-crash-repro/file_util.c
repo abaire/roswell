@@ -41,7 +41,7 @@ bool ensure_cache_mounted(bool format)
     return true;
 }
 
-bool write_test_file(const char *file_path, uint32_t total_size_bytes)
+bool test_write_variation(const char *file_path, uint32_t alloc_size_bytes, bool use_alloc_size, uint32_t write_size_bytes, uint32_t chunk_size)
 {
     NTSTATUS status;
     HANDLE targetHandle = INVALID_HANDLE_VALUE;
@@ -49,17 +49,23 @@ bool write_test_file(const char *file_path, uint32_t total_size_bytes)
     OBJECT_ATTRIBUTES objectAttributes;
     IO_STATUS_BLOCK ioStatusBlock;
     LARGE_INTEGER allocSize;
-    allocSize.QuadPart = total_size_bytes;
+    PLARGE_INTEGER pAllocSize = NULL;
+
+    if (use_alloc_size) {
+        allocSize.QuadPart = alloc_size_bytes;
+        pAllocSize = &allocSize;
+    }
 
     RtlInitAnsiString(&targetPath, file_path);
     InitializeObjectAttributes(&objectAttributes, &targetPath, OBJ_CASE_INSENSITIVE, ObDosDevicesDirectory(), NULL);
 
-    log_printf("[COPY-REPRO] Creating file '%s' (AllocationSize=%lu)...\n",
-               file_path, (unsigned long)total_size_bytes);
+    log_printf("[COPY-REPRO] Creating '%s' (use_alloc=%d, alloc=%lu, write=%lu, chunk=%lu)...\n",
+               file_path, use_alloc_size, (unsigned long)alloc_size_bytes,
+               (unsigned long)write_size_bytes, (unsigned long)chunk_size);
 
     status = NtCreateFile(
         &targetHandle, FILE_GENERIC_WRITE, &objectAttributes, &ioStatusBlock,
-        &allocSize, FILE_ATTRIBUTE_NORMAL, 0, FILE_SUPERSEDE,
+        pAllocSize, FILE_ATTRIBUTE_NORMAL, 0, FILE_SUPERSEDE,
         FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY);
     if (!NT_SUCCESS(status)) {
         log_printf("[COPY-REPRO] NtCreateFile failed: status = 0x%08lX\n", (unsigned long)status);
@@ -68,28 +74,20 @@ bool write_test_file(const char *file_path, uint32_t total_size_bytes)
     }
     log_printf("[COPY-REPRO] File created, handle = %p\n", targetHandle);
 
-    uint8_t *buffer = (uint8_t *)VirtualAlloc(NULL, CHUNK_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!buffer) {
-        log_printf("[COPY-REPRO] VirtualAlloc failed\n");
-        NtClose(targetHandle);
-        return false;
-    }
-
-    /* Fill buffer with repeating 0x00 - 0xFF pattern */
-    for (size_t i = 0; i < CHUNK_SIZE; i++) {
+    static uint8_t buffer[131072];
+    for (size_t i = 0; i < sizeof(buffer); i++) {
         buffer[i] = (uint8_t)(i & 0xFF);
     }
 
-    uint32_t remaining = total_size_bytes;
+    uint32_t remaining = write_size_bytes;
     while (remaining > 0) {
-        DWORD to_write = (remaining > CHUNK_SIZE) ? CHUNK_SIZE : remaining;
+        DWORD to_write = (remaining > chunk_size) ? chunk_size : remaining;
         DWORD bytes_written = 0;
 
         log_printf("[COPY-REPRO] Calling WriteFile for %lu bytes (remaining=%lu)...\n",
                    (unsigned long)to_write, (unsigned long)remaining);
         if (!WriteFile(targetHandle, buffer, to_write, &bytes_written, NULL)) {
             log_printf("[COPY-REPRO] WriteFile failed: GetLastError = %lu\n", GetLastError());
-            VirtualFree(buffer, 0, MEM_RELEASE);
             NtClose(targetHandle);
             return false;
         }
@@ -102,8 +100,6 @@ bool write_test_file(const char *file_path, uint32_t total_size_bytes)
         remaining -= bytes_written;
     }
 
-    VirtualFree(buffer, 0, MEM_RELEASE);
-
     status = NtClose(targetHandle);
     if (!NT_SUCCESS(status)) {
         log_printf("[COPY-REPRO] NtClose failed: status = 0x%08lX\n", (unsigned long)status);
@@ -111,7 +107,6 @@ bool write_test_file(const char *file_path, uint32_t total_size_bytes)
         return false;
     }
 
-    log_printf("[COPY-REPRO] Successfully wrote %lu bytes to '%s'\n",
-               (unsigned long)total_size_bytes, file_path);
+    log_printf("[COPY-REPRO] Successfully closed '%s'\n", file_path);
     return true;
 }
