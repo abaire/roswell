@@ -17,7 +17,6 @@
 #include <hal/video.h>
 #include <hal/debug.h>
 #include <pbkit/pbkit.h>
-#include <pbkit/nv_regs.h>
 
 #define COM1     0x3F8
 #define COM1_THR (COM1 + 0)
@@ -90,32 +89,6 @@ void power_off(void)
     for (;;) { __asm__ __volatile__("hlt"); }
 }
 
-static void trigger_pgraph_crash(void)
-{
-    pb_target_back_buffer();
-
-    log_printf("[FATX-REPRO] Pushing format 0x7 quad render to trigger xemu abort...\n");
-    uint32_t surface_format =
-        (NV097_SET_SURFACE_FORMAT_COLOR_LE_X1A7R8G8B8_O1A7R8G8B8) |
-        (NV097_SET_SURFACE_FORMAT_ZETA_Z16 << 4);
-
-    uint32_t *p = pb_begin();
-    p = pb_push1(p, NV097_SET_CONTEXT_DMA_COLOR, 9 /* kDefaultDMAChannelA */);
-    p = pb_push1(p, NV097_SET_SURFACE_COLOR_OFFSET, 0);
-    p = pb_push1(p, NV097_SET_SURFACE_FORMAT, surface_format);
-    p = pb_push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_QUADS);
-    p = pb_push4f(p, NV097_SET_VERTEX_DATA4F_M, 0.0f, 0.0f, 0.0f, 1.0f);
-    p = pb_push4f(p, NV097_SET_VERTEX_DATA4F_M, 100.0f, 0.0f, 0.0f, 1.0f);
-    p = pb_push4f(p, NV097_SET_VERTEX_DATA4F_M, 100.0f, 100.0f, 0.0f, 1.0f);
-    p = pb_push4f(p, NV097_SET_VERTEX_DATA4F_M, 0.0f, 100.0f, 0.0f, 1.0f);
-    p = pb_push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END);
-    pb_end(p);
-
-    pb_wait_for_vbl();
-    while (pb_busy()) { }
-    for (;;) { __asm__ __volatile__("hlt"); }
-}
-
 /*
  * FATX Directory ERROR_DISK_FULL Reproduction Findings:
  *
@@ -131,11 +104,10 @@ static void trigger_pgraph_crash(void)
  *    allocations to the FAT table. Writing a cluster-sized file (16,384 bytes)
  *    inside the subdirectory commits directory entries and cluster links to disk.
  *
- * 3. Unhandled Crash / Reboot Lifecycle:
- *    When xemu crashes abruptly (triggered here via invalid nv2a surface format 0x7),
- *    the file system cache is not flushed cleanly to disk. On subsequent restarts,
- *    directory cluster traversal desynchronizes, causing CreateDirectoryA to fail
- *    erroneously with ERROR_DISK_FULL (112) on Iteration 3.
+ * 3. Reboot / Remount Lifecycle:
+ *    The XBE does NOT need to crash or abort. A normal clean power-off and restart
+ *    reproduces the bug on Iteration 3 because on-disk FirstCluster = 0 desynchronizes
+ *    from the allocated FAT clusters once reloaded from disk.
  */
 int main(void)
 {
@@ -143,7 +115,6 @@ int main(void)
     mount_c();
 
     XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
-    pb_set_fb_size_multiplier(4);
     int status = pb_init();
     if (status) {
         log_printf("[FATX-REPRO] pb_init error: %d\n", status);
@@ -163,6 +134,7 @@ int main(void)
     }
 
     write_sample_file(test_file, 16384);
-    trigger_pgraph_crash();
+    log_printf("[FATX-REPRO] Clean shutdown...\n");
+    power_off();
     return 0;
 }
