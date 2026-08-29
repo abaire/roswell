@@ -1,6 +1,5 @@
 /*
- * Minimal Reproduction XBE for copy-file crash on Roswell
- * (derived from nxdk_pgraph_tests DMACorruptionAroundSurfaceTests & file_util.cpp)
+ * Minimal Reproduction XBE for write/copy file crash on Roswell
  */
 
 #include "file_util.h"
@@ -111,19 +110,18 @@ int main(void)
         return 1;
     }
 
-    const char *src_file = "D:\\dma_surface_tests\\opaque_white.raw";
-    const char *dst_file = "Z:\\opaque_white.raw";
+    const char *test_file = "Z:\\test_chunk_64k.bin";
+    uint32_t test_size = 65536;
 
-    log_printf("[COPY-REPRO] Starting InstallCacheFile('%s', '%s')...\n", src_file, dst_file);
-    BOOL copy_ok = InstallCacheFile(src_file, dst_file, FALSE);
-    if (!copy_ok) {
-        log_printf("TAP version 14\n1..1\nnot ok 1 - copy_file/install_cache_file\n");
+    log_printf("[COPY-REPRO] Test writing %lu bytes to '%s'...\n", (unsigned long)test_size, test_file);
+    if (!write_test_file(test_file, test_size)) {
+        log_printf("TAP version 14\n1..1\nnot ok 1 - copy_file/write_test_file\n");
         log_printf("== copy-file-crash-repro end FAIL ==\n");
         power_off();
         return 1;
     }
 
-    log_printf("TAP version 14\n1..1\nok 1 - copy_file/install_cache_file\n");
+    log_printf("TAP version 14\n1..1\nok 1 - copy_file/write_test_file\n");
     log_printf("== copy-file-crash-repro end PASS ==\n");
     log_printf("[COPY-REPRO] Clean shutdown...\n");
     power_off();

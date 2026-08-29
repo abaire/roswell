@@ -22,6 +22,17 @@ echo "[2/3] Building copy-file-crash-repro XBE..."
 )
 
 ISO="$REPRO_DIR/copy-file-crash-repro.iso"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dvd)
+            ISO="$2"
+            shift 2
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
 [ -f "$ISO" ] || { echo "Missing $ISO" >&2; exit 125; }
 
 WORKDIR="$(mktemp -d -t copy-file-crash-repro.XXXXXX)"

@@ -9,7 +9,7 @@
 #include <windows.h>
 #pragma clang diagnostic pop
 
-BOOL InstallCacheFile(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, BOOL bFailIfExists);
 bool ensure_cache_mounted(bool format);
+bool write_test_file(const char *file_path, uint32_t total_size_bytes);
 
 #endif /* FILE_UTIL_H */

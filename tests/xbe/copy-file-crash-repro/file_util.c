@@ -13,16 +13,7 @@
 
 extern void log_printf(const char *fmt, ...);
 
-static NTSTATUS DeleteHandle(HANDLE handle)
-{
-    IO_STATUS_BLOCK ioStatusBlock;
-    FILE_DISPOSITION_INFORMATION dispositionInformation;
-    dispositionInformation.DeleteFile = TRUE;
-
-    return NtSetInformationFile(handle, &ioStatusBlock, &dispositionInformation,
-                                sizeof(dispositionInformation),
-                                FileDispositionInformation);
-}
+#define CHUNK_SIZE (64 * 1024)
 
 bool ensure_cache_mounted(bool format)
 {
@@ -50,124 +41,77 @@ bool ensure_cache_mounted(bool format)
     return true;
 }
 
-BOOL InstallCacheFile(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, BOOL bFailIfExists)
+bool write_test_file(const char *file_path, uint32_t total_size_bytes)
 {
     NTSTATUS status;
-    HANDLE sourceHandle;
     HANDLE targetHandle = INVALID_HANDLE_VALUE;
     ANSI_STRING targetPath;
     OBJECT_ATTRIBUTES objectAttributes;
     IO_STATUS_BLOCK ioStatusBlock;
-    FILE_NETWORK_OPEN_INFORMATION networkOpenInformation;
-    LPVOID readBuffer = NULL;
-    SIZE_T readBufferRegionSize = 64 * 1024;
-    DWORD bytesRead;
+    LARGE_INTEGER allocSize;
+    allocSize.QuadPart = total_size_bytes;
 
-    log_printf("[COPY-REPRO] Opening source file '%s'...\n", lpExistingFileName);
-    sourceHandle = CreateFileA(lpExistingFileName, GENERIC_READ, FILE_SHARE_READ, NULL,
-                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (sourceHandle == INVALID_HANDLE_VALUE) {
-        log_printf("[COPY-REPRO] CreateFileA('%s') failed: GetLastError = %lu\n", lpExistingFileName, GetLastError());
-        return FALSE;
-    }
-    log_printf("[COPY-REPRO] Opened source file handle = %p\n", sourceHandle);
-
-    status = NtQueryInformationFile(sourceHandle, &ioStatusBlock, &networkOpenInformation,
-                                    sizeof(networkOpenInformation), FileNetworkOpenInformation);
-    if (!NT_SUCCESS(status)) {
-        log_printf("[COPY-REPRO] NtQueryInformationFile failed: status = 0x%08lX\n", (unsigned long)status);
-        NtClose(sourceHandle);
-        SetLastError(RtlNtStatusToDosError(status));
-        return FALSE;
-    }
-    log_printf("[COPY-REPRO] Source file AllocationSize = %lld, FileAttributes = 0x%08lX\n",
-               networkOpenInformation.AllocationSize.QuadPart,
-               (unsigned long)networkOpenInformation.FileAttributes);
-
-    RtlInitAnsiString(&targetPath, lpNewFileName);
+    RtlInitAnsiString(&targetPath, file_path);
     InitializeObjectAttributes(&objectAttributes, &targetPath, OBJ_CASE_INSENSITIVE, ObDosDevicesDirectory(), NULL);
 
-    log_printf("[COPY-REPRO] Calling NtCreateFile for target '%s' (AllocationSize=%lld, Disposition=%lu)...\n",
-               lpNewFileName,
-               networkOpenInformation.AllocationSize.QuadPart,
-               (unsigned long)(bFailIfExists ? FILE_CREATE : FILE_SUPERSEDE));
+    log_printf("[COPY-REPRO] Creating file '%s' (AllocationSize=%lu)...\n",
+               file_path, (unsigned long)total_size_bytes);
 
     status = NtCreateFile(
         &targetHandle, FILE_GENERIC_WRITE, &objectAttributes, &ioStatusBlock,
-        &networkOpenInformation.AllocationSize,
-        networkOpenInformation.FileAttributes & ~FILE_ATTRIBUTE_READONLY, 0,
-        bFailIfExists ? FILE_CREATE : FILE_SUPERSEDE,
+        &allocSize, FILE_ATTRIBUTE_NORMAL, 0, FILE_SUPERSEDE,
         FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY);
     if (!NT_SUCCESS(status)) {
         log_printf("[COPY-REPRO] NtCreateFile failed: status = 0x%08lX\n", (unsigned long)status);
-        NtClose(sourceHandle);
         SetLastError(RtlNtStatusToDosError(status));
-        return FALSE;
+        return false;
     }
-    log_printf("[COPY-REPRO] Target file created, handle = %p\n", targetHandle);
+    log_printf("[COPY-REPRO] File created, handle = %p\n", targetHandle);
 
-    readBuffer = VirtualAlloc(NULL, readBufferRegionSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!readBuffer) {
+    uint8_t *buffer = (uint8_t *)VirtualAlloc(NULL, CHUNK_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!buffer) {
         log_printf("[COPY-REPRO] VirtualAlloc failed\n");
-        NtClose(sourceHandle);
         NtClose(targetHandle);
-        return FALSE;
+        return false;
     }
-    log_printf("[COPY-REPRO] VirtualAlloc allocated buffer at %p (%lu bytes)\n", readBuffer, (unsigned long)readBufferRegionSize);
 
-    while (TRUE) {
-        const BYTE *bufferPos = (const BYTE *)readBuffer;
-        if (!ReadFile(sourceHandle, readBuffer, readBufferRegionSize, &bytesRead, NULL)) {
-            log_printf("[COPY-REPRO] ReadFile failed: GetLastError = %lu\n", GetLastError());
-            VirtualFree(readBuffer, 0, MEM_RELEASE);
-            DeleteHandle(targetHandle);
-            NtClose(sourceHandle);
+    /* Fill buffer with repeating 0x00 - 0xFF pattern */
+    for (size_t i = 0; i < CHUNK_SIZE; i++) {
+        buffer[i] = (uint8_t)(i & 0xFF);
+    }
+
+    uint32_t remaining = total_size_bytes;
+    while (remaining > 0) {
+        DWORD to_write = (remaining > CHUNK_SIZE) ? CHUNK_SIZE : remaining;
+        DWORD bytes_written = 0;
+
+        log_printf("[COPY-REPRO] Calling WriteFile for %lu bytes (remaining=%lu)...\n",
+                   (unsigned long)to_write, (unsigned long)remaining);
+        if (!WriteFile(targetHandle, buffer, to_write, &bytes_written, NULL)) {
+            log_printf("[COPY-REPRO] WriteFile failed: GetLastError = %lu\n", GetLastError());
+            VirtualFree(buffer, 0, MEM_RELEASE);
             NtClose(targetHandle);
-            return FALSE;
+            return false;
         }
 
-        log_printf("[COPY-REPRO] ReadFile read %lu bytes\n", (unsigned long)bytesRead);
-        if (!bytesRead) {
+        log_printf("[COPY-REPRO] WriteFile wrote %lu bytes\n", (unsigned long)bytes_written);
+        if (bytes_written == 0) {
+            log_printf("[COPY-REPRO] WriteFile wrote 0 bytes, stopping\n");
             break;
         }
-
-        while (bytesRead > 0) {
-            DWORD bytesWritten = 0;
-            log_printf("[COPY-REPRO] Calling WriteFile for %lu bytes...\n", (unsigned long)bytesRead);
-            if (!WriteFile(targetHandle, bufferPos, bytesRead, &bytesWritten, NULL)) {
-                log_printf("[COPY-REPRO] WriteFile failed: GetLastError = %lu\n", GetLastError());
-                VirtualFree(readBuffer, 0, MEM_RELEASE);
-                DeleteHandle(targetHandle);
-                NtClose(sourceHandle);
-                NtClose(targetHandle);
-                return FALSE;
-            }
-            log_printf("[COPY-REPRO] WriteFile wrote %lu bytes\n", (unsigned long)bytesWritten);
-            bytesRead -= bytesWritten;
-            bufferPos += bytesWritten;
-        }
+        remaining -= bytes_written;
     }
 
-    BOOL freeResult = VirtualFree(readBuffer, 0, MEM_RELEASE);
-    if (!freeResult) {
-        log_printf("[COPY-REPRO] VirtualFree failed\n");
-    }
-
-    status = NtClose(sourceHandle);
-    if (!NT_SUCCESS(status)) {
-        log_printf("[COPY-REPRO] NtClose(sourceHandle) failed: status = 0x%08lX\n", (unsigned long)status);
-        SetLastError(RtlNtStatusToDosError(status));
-        NtClose(targetHandle);
-        return FALSE;
-    }
+    VirtualFree(buffer, 0, MEM_RELEASE);
 
     status = NtClose(targetHandle);
     if (!NT_SUCCESS(status)) {
-        log_printf("[COPY-REPRO] NtClose(targetHandle) failed: status = 0x%08lX\n", (unsigned long)status);
+        log_printf("[COPY-REPRO] NtClose failed: status = 0x%08lX\n", (unsigned long)status);
         SetLastError(RtlNtStatusToDosError(status));
-        return FALSE;
+        return false;
     }
 
-    log_printf("[COPY-REPRO] Successfully copied '%s' to '%s'\n", lpExistingFileName, lpNewFileName);
-    return TRUE;
+    log_printf("[COPY-REPRO] Successfully wrote %lu bytes to '%s'\n",
+               (unsigned long)total_size_bytes, file_path);
+    return true;
 }
