@@ -863,6 +863,9 @@ FATXAddEntry(
     VFAT_DIRENTRY_CONTEXT DirContext;
     PFATX_DIR_ENTRY pFatXDirEntry;
     ULONG Index;
+    BOOLEAN IsDirectory = BooleanFlagOn(RequestedOptions, FILE_DIRECTORY_FILE);
+    ULONG CurrentCluster = 0;
+    NTSTATUS Status;
 
     DPRINT("addEntry: Name='%wZ', Dir='%wZ'\n", NameU, &ParentFcb->PathNameU);
 
@@ -897,8 +900,28 @@ FATXAddEntry(
     DirContext.DeviceExt = DeviceExt;
     RtlZeroMemory(&DirContext.DirEntry.FatX, sizeof(FATX_DIR_ENTRY));
     memset(DirContext.DirEntry.FatX.Filename, 0xff, 42);
-    /* Use cluster, if moving */
-    if (MoveContext != NULL)
+    if (IsDirectory)
+    {
+        if (MoveContext == NULL)
+        {
+            CurrentCluster = 0;
+            Status = NextCluster(DeviceExt, 0, &CurrentCluster, TRUE);
+            if (CurrentCluster == 0xffffffff || !NT_SUCCESS(Status))
+            {
+                if (!NT_SUCCESS(Status))
+                {
+                    return Status;
+                }
+                return STATUS_DISK_FULL;
+            }
+            DirContext.DirEntry.FatX.FirstCluster = CurrentCluster;
+        }
+        else
+        {
+            DirContext.DirEntry.FatX.FirstCluster = MoveContext->FirstCluster;
+        }
+    }
+    else if (MoveContext != NULL)
     {
         DirContext.DirEntry.FatX.FirstCluster = MoveContext->FirstCluster;
     }
@@ -917,7 +940,7 @@ FATXAddEntry(
 
     /* set attributes */
     DirContext.DirEntry.FatX.Attrib = ReqAttr;
-    if (BooleanFlagOn(RequestedOptions, FILE_DIRECTORY_FILE))
+    if (IsDirectory)
     {
         DirContext.DirEntry.FatX.Attrib |= FILE_ATTRIBUTE_DIRECTORY;
     }
@@ -925,7 +948,7 @@ FATXAddEntry(
     /* set dates and times */
     KeQuerySystemTime(&SystemTime);
     FsdSystemTimeToDosDateTime(DeviceExt, &SystemTime, &DirContext.DirEntry.FatX.CreationDate,
-                               &DirContext.DirEntry.FatX.CreationTime);
+                                &DirContext.DirEntry.FatX.CreationTime);
     DirContext.DirEntry.FatX.UpdateDate = DirContext.DirEntry.FatX.CreationDate;
     DirContext.DirEntry.FatX.UpdateTime = DirContext.DirEntry.FatX.CreationTime;
     DirContext.DirEntry.FatX.AccessDate = DirContext.DirEntry.FatX.CreationDate;
@@ -969,8 +992,36 @@ FATXAddEntry(
         vfatMakeFCBFromDirEntry(DeviceExt, ParentFcb, &DirContext, Fcb);
     }
 
+    if (IsDirectory)
+    {
+        Status = vfatFCBInitializeCacheFromVolume(DeviceExt, (*Fcb));
+        if (!NT_SUCCESS(Status))
+        {
+            return Status;
+        }
+
+        if (MoveContext == NULL)
+        {
+            FileOffset.QuadPart = 0;
+            _SEH2_TRY
+            {
+                CcPinRead((*Fcb)->FileObject, &FileOffset, DeviceExt->FatInfo.BytesPerCluster, PIN_WAIT, &Context, (PVOID*)&pFatXDirEntry);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                _SEH2_YIELD(return _SEH2_GetExceptionCode());
+            }
+            _SEH2_END;
+
+            memset(pFatXDirEntry, 0xff, DeviceExt->FatInfo.BytesPerCluster);
+            CcSetDirtyPinnedData(Context, NULL);
+            CcUnpinData(Context);
+        }
+    }
+
     DPRINT("addentry ok\n");
     return STATUS_SUCCESS;
+
 }
 
 #ifndef SARCH_XBOX

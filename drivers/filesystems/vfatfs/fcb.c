@@ -467,7 +467,7 @@ vfatInitFCBFromDirEntry(
             while (CurrentCluster != 0xffffffff && NT_SUCCESS(Status))
             {
                 Size += Vcb->FatInfo.BytesPerCluster;
-                Status = NextCluster(Vcb, FirstCluster, &CurrentCluster, FALSE);
+                Status = NextCluster(Vcb, CurrentCluster, &CurrentCluster, FALSE);
             }
         }
     }
