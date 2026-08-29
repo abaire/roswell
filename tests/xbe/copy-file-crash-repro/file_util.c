@@ -41,7 +41,7 @@ bool ensure_cache_mounted(bool format)
     return true;
 }
 
-bool test_write_variation(const char *file_path, uint32_t alloc_size_bytes, bool use_alloc_size, uint32_t write_size_bytes, uint32_t chunk_size)
+bool repro_write_preallocated_file(const char *file_path, uint32_t size_bytes)
 {
     NTSTATUS status;
     HANDLE targetHandle = INVALID_HANDLE_VALUE;
@@ -49,23 +49,17 @@ bool test_write_variation(const char *file_path, uint32_t alloc_size_bytes, bool
     OBJECT_ATTRIBUTES objectAttributes;
     IO_STATUS_BLOCK ioStatusBlock;
     LARGE_INTEGER allocSize;
-    PLARGE_INTEGER pAllocSize = NULL;
-
-    if (use_alloc_size) {
-        allocSize.QuadPart = alloc_size_bytes;
-        pAllocSize = &allocSize;
-    }
+    allocSize.QuadPart = size_bytes;
 
     RtlInitAnsiString(&targetPath, file_path);
     InitializeObjectAttributes(&objectAttributes, &targetPath, OBJ_CASE_INSENSITIVE, ObDosDevicesDirectory(), NULL);
 
-    log_printf("[COPY-REPRO] Creating '%s' (use_alloc=%d, alloc=%lu, write=%lu, chunk=%lu)...\n",
-               file_path, use_alloc_size, (unsigned long)alloc_size_bytes,
-               (unsigned long)write_size_bytes, (unsigned long)chunk_size);
+    log_printf("[COPY-REPRO] Creating '%s' with AllocationSize=%lu...\n",
+               file_path, (unsigned long)size_bytes);
 
     status = NtCreateFile(
         &targetHandle, FILE_GENERIC_WRITE, &objectAttributes, &ioStatusBlock,
-        pAllocSize, FILE_ATTRIBUTE_NORMAL, 0, FILE_SUPERSEDE,
+        &allocSize, FILE_ATTRIBUTE_NORMAL, 0, FILE_SUPERSEDE,
         FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY);
     if (!NT_SUCCESS(status)) {
         log_printf("[COPY-REPRO] NtCreateFile failed: status = 0x%08lX\n", (unsigned long)status);
@@ -74,31 +68,20 @@ bool test_write_variation(const char *file_path, uint32_t alloc_size_bytes, bool
     }
     log_printf("[COPY-REPRO] File created, handle = %p\n", targetHandle);
 
-    static uint8_t buffer[131072];
+    static uint8_t buffer[65536];
     for (size_t i = 0; i < sizeof(buffer); i++) {
         buffer[i] = (uint8_t)(i & 0xFF);
     }
 
-    uint32_t remaining = write_size_bytes;
-    while (remaining > 0) {
-        DWORD to_write = (remaining > chunk_size) ? chunk_size : remaining;
-        DWORD bytes_written = 0;
-
-        log_printf("[COPY-REPRO] Calling WriteFile for %lu bytes (remaining=%lu)...\n",
-                   (unsigned long)to_write, (unsigned long)remaining);
-        if (!WriteFile(targetHandle, buffer, to_write, &bytes_written, NULL)) {
-            log_printf("[COPY-REPRO] WriteFile failed: GetLastError = %lu\n", GetLastError());
-            NtClose(targetHandle);
-            return false;
-        }
-
-        log_printf("[COPY-REPRO] WriteFile wrote %lu bytes\n", (unsigned long)bytes_written);
-        if (bytes_written == 0) {
-            log_printf("[COPY-REPRO] WriteFile wrote 0 bytes, stopping\n");
-            break;
-        }
-        remaining -= bytes_written;
+    DWORD bytes_written = 0;
+    log_printf("[COPY-REPRO] Calling WriteFile for %lu bytes...\n", (unsigned long)size_bytes);
+    if (!WriteFile(targetHandle, buffer, size_bytes, &bytes_written, NULL)) {
+        log_printf("[COPY-REPRO] WriteFile failed: GetLastError = %lu\n", GetLastError());
+        NtClose(targetHandle);
+        return false;
     }
+
+    log_printf("[COPY-REPRO] WriteFile wrote %lu bytes\n", (unsigned long)bytes_written);
 
     status = NtClose(targetHandle);
     if (!NT_SUCCESS(status)) {

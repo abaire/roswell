@@ -110,17 +110,19 @@ int main(void)
         return 1;
     }
 
-    log_printf("\n--- Test 7: AllocationSize=64KB, write 65536 bytes in 1 chunk ---\n");
-    if (!test_write_variation("Z:\\test7_alloc64k_64k.bin", 65536, true, 65536, 65536)) goto fail;
+    log_printf("\n[COPY-REPRO] Executing repro: pre-allocated 64KB write...\n");
+    if (!repro_write_preallocated_file("Z:\\repro_64k.bin", 65536)) {
+        goto fail;
+    }
 
-    log_printf("\nTAP version 14\n1..1\nok 1 - copy_file/all_tests_passed\n");
+    log_printf("\nTAP version 14\n1..1\nok 1 - copy_file/write_preallocated_64k\n");
     log_printf("== copy-file-crash-repro end PASS ==\n");
     log_printf("[COPY-REPRO] Clean shutdown...\n");
     power_off();
     return 0;
 
 fail:
-    log_printf("\nTAP version 14\n1..1\nnot ok 1 - copy_file/test_failed\n");
+    log_printf("\nTAP version 14\n1..1\nnot ok 1 - copy_file/write_preallocated_64k\n");
     log_printf("== copy-file-crash-repro end FAIL ==\n");
     power_off();
     return 1;

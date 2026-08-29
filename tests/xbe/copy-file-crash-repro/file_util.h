@@ -10,6 +10,6 @@
 #pragma clang diagnostic pop
 
 bool ensure_cache_mounted(bool format);
-bool test_write_variation(const char *file_path, uint32_t alloc_size_bytes, bool use_alloc_size, uint32_t write_size_bytes, uint32_t chunk_size);
+bool repro_write_preallocated_file(const char *file_path, uint32_t size_bytes);
 
 #endif /* FILE_UTIL_H */
